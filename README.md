@@ -1,5 +1,7 @@
 # Protein Embedding Graph Validation
 
+[Reproduce the UK spike graph paper](docs/reproduce-uk-spike-paper.md) — data sources, analysis scripts, and expected results.
+
 This repository organizes a method-validation workflow for comparing sequence-space and protein-language-model representations of SARS-CoV-2 spike sequences.
 
 The central question is whether PLM embedding distances add useful biological and geometric signal beyond aligned-sequence Hamming distance when both representations are converted into sparse graphs and evaluated against lineage, time, and tree-structured references.
