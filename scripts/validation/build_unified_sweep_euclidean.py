@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Unified Euclidean sweep in the exact knn_rng_extended_sweep.csv format.
+"""Unified Euclidean sweep. Run with ./phate_env/bin/python.
 
 Columns: graph, candidate_k, n_edges, mean_degree, degree_std, degree_min, degree_max,
 n_components, n_unreachable, coleman_h, observed_same_variant, pearson_clock,
 spearman_clock, spearman_deg_mult, pearson_deg_mult, pearson_deg_logmult.
 
-Graph rows (mst/knn/rng/rng_of_knn100) get the full metric set; non-graph rows
-(euclidean_raw, hamming, phate_*) carry only pearson_clock/spearman_clock (rest NaN).
+PHATE homophily counts positive off-diagonal edges in the full affinity kernel.
+The homophily_basis column identifies the edge set, or a distance-only baseline.
 """
 import numpy as np, pandas as pd
+import graphtools
 from collections import Counter
-from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import connected_components, dijkstra
+from scipy.sparse import csr_matrix, triu
+from scipy.sparse.csgraph import connected_components, dijkstra, shortest_path
 from scipy.stats import pearsonr, spearmanr
 from pathlib import Path
 
@@ -114,17 +115,30 @@ def load_edges(path):
 
 cols = ["graph","candidate_k","n_edges","mean_degree","degree_std","degree_min","degree_max",
         "n_components","n_unreachable","coleman_h","observed_same_variant","pearson_clock",
-        "spearman_clock","spearman_deg_mult","pearson_deg_mult","pearson_deg_logmult"]
+        "spearman_clock","spearman_deg_mult","pearson_deg_mult","pearson_deg_logmult","homophily_basis"]
 rows = []
 
 def add_graph(name, k, edges):
     r = score(edges_to_csr(edges))
-    r.update(graph=name, candidate_k=k)
+    r.update(graph=name, candidate_k=k, homophily_basis="undirected graph edges")
     rows.append(r)
 
-def add_clock(name, k, sp, pe):
+def add_clock(name, k, sp, pe, affinity_input=None, precomputed=None):
     r = {c: np.nan for c in cols}
-    r.update(graph=name, candidate_k=k, pearson_clock=pe, spearman_clock=sp)
+    r.update(graph=name, candidate_k=k, pearson_clock=pe, spearman_clock=sp,
+             homophily_basis="undefined (distance only)")
+    if affinity_input is not None:
+        # PHATE 2.0.0 fit settings; landmark compression happens after this kernel.
+        graph = graphtools.Graph(
+            affinity_input, n_pca=100 if precomputed is None else None,
+            precomputed=precomputed, knn=k, decay=40, thresh=1e-4,
+            random_state=42, n_jobs=1, verbose=False,
+        )
+        edges = triu(graph.K, k=1, format="coo")
+        edges.eliminate_zeros()
+        h, observed = coleman_h(labels, edges.row, edges.col)
+        r.update(n_edges=edges.nnz, coleman_h=h, observed_same_variant=observed,
+                 homophily_basis="PHATE node-level affinity edges")
     rows.append(r)
 
 # graph rows
@@ -134,17 +148,23 @@ for k in [2,5,10,50,100]:
 add_graph("rng_full", -1, load_edges(OUT/"rng_edges.npy"))
 add_graph("rng_of_knn100", 100, load_edges(OUT/"rng_of_knn100_edges.npy"))
 
-# clock-only rows
+# distance and PHATE rows
 add_clock("euclidean_raw", np.nan, 0.7320, 0.6259)
 add_clock("hamming_aa", np.nan, 0.6945, 0.4307)
 ph = {2:(0.4180,0.4487),3:(0.4314,0.6073),4:(0.6535,0.7106),5:(0.7109,0.8199),
       10:(0.8976,0.9068),25:(0.8957,0.9029),50:(0.8958,0.9057),100:(0.8990,0.9039)}
-for k,(sp,pe) in ph.items():
-    add_clock(f"phate_k{k}", k, sp, pe)
-add_clock("phate_over_rng_k5", 5, 0.8447, 0.8135)
-add_clock("phate_over_rng_k10", 10, 0.8335, 0.8088)
-add_clock("phate_over_rng_of_knn100_k5", 5, 0.8898, 0.8800)
-add_clock("phate_over_rng_of_knn100_k10", 10, 0.8998, 0.8972)
+embeddings = np.load("analysis/cohort_validation/39_lamb_uk_rng/embeddings/embeddings.npy")
+for k, (sp, pe) in ph.items():
+    add_clock(f"phate_k{k}", k, sp, pe, embeddings)
+
+for base, clocks in [
+    ("rng", [(5, 0.8447, 0.8135), (10, 0.8335, 0.8088)]),
+    ("rng_of_knn100", [(5, 0.8898, 0.8800), (10, 0.8998, 0.8972)]),
+]:
+    adjacency = edges_to_csr(load_edges(OUT / f"{base}_edges.npy"))
+    geodesics = shortest_path(adjacency, method="D", directed=False).astype(np.float32)
+    for k, sp, pe in clocks:
+        add_clock(f"phate_over_{base}_k{k}", k, sp, pe, geodesics, "distance")
 
 df = pd.DataFrame(rows)[cols]
 df.to_csv(OUT/"unified_sweep_euclidean.csv", index=False)
